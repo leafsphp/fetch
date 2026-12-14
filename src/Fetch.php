@@ -71,6 +71,13 @@ class Fetch
         // Additional raw curl options. These are applied last, so they can
         // override anything fetch sets up.
         'curl' => [],
+
+        // `guard` checks the url before calling it. Turn it on whenever the url
+        // comes from somebody else, like a webhook or a callback. A guarded
+        // request refuses your app's own hosts, private and local addresses and
+        // the cloud metadata address, and checks every redirect the same way.
+        // Pass true, or an array of UrlGuard options like ['ownHosts' => [...]].
+        'guard' => false,
     ];
 
     /**
@@ -243,24 +250,88 @@ class Fetch
             $curlOptions[$key] = $value;
         }
 
-        curl_setopt_array(static::$handler, $curlOptions);
+        $guard = $request['guard'] ?? false;
+        $guardOptions = is_array($guard) ? $guard : [];
+        $redirectsLeft = (int) $request['maxRedirects'];
+        $firstHost = null;
 
-        $requestStartedAt = microtime(true);
-        $response = curl_exec(static::$handler);
-        $error = curl_error(static::$handler);
-        $info = self::getInfo();
+        while (true) {
+            if ($guard) {
+                // curl never picks the destination of a guarded request: every hop is
+                // checked, pinned to the address that was checked, and kept to http(s).
+                // These are set after the user's curl options so they cannot be undone.
+                $verdict = UrlGuard::assert($url, $guardOptions);
+                $url = $verdict['url'];
+                $firstHost ??= $verdict['host'];
 
-        if (function_exists('crash')) {
-            // outbound calls are prime crash-journey material: url + status
-            // + duration only, never request or response bodies
-            crash()->leaveCrumb("{$request['method']} $url", 'http', [
-                'status' => $info['http_code'] ?? 0,
-                'ms' => round((microtime(true) - $requestStartedAt) * 1000),
-            ], false);
-        }
+                if ($verdict['host'] !== $firstHost) {
+                    // credentials stay with the host they were meant for
+                    unset($curlOptions[CURLOPT_USERPWD], $curlOptions[CURLOPT_HTTPAUTH]);
 
-        if ($error) {
-            throw new \Exception("Fetch: $error [$url]");
+                    $curlOptions[CURLOPT_HTTPHEADER] = array_values(array_filter(
+                        $curlOptions[CURLOPT_HTTPHEADER] ?? [],
+                        fn ($line) => !preg_match('/^(authorization|cookie|proxy-authorization)\s*:/i', $line)
+                    ));
+                }
+
+                $curlOptions[CURLOPT_URL] = $url;
+                $curlOptions[CURLOPT_FOLLOWLOCATION] = false;
+                $curlOptions[CURLOPT_PROTOCOLS] = CURLPROTO_HTTP | CURLPROTO_HTTPS;
+                $curlOptions[CURLOPT_RESOLVE] = $verdict['pin'] === null ? [] : [$verdict['pin']];
+
+                static::$handler = curl_init();
+            }
+
+            curl_setopt_array(static::$handler, $curlOptions);
+
+            $requestStartedAt = microtime(true);
+            $response = curl_exec(static::$handler);
+            $error = curl_error(static::$handler);
+            $info = self::getInfo();
+
+            if (function_exists('crash')) {
+                // outbound calls are prime crash-journey material: url + status
+                // + duration only, never request or response bodies
+                crash()->leaveCrumb("{$request['method']} $url", 'http', [
+                    'status' => $info['http_code'] ?? 0,
+                    'ms' => round((microtime(true) - $requestStartedAt) * 1000),
+                ], false);
+            }
+
+            if ($error) {
+                throw new \Exception("Fetch: $error [$url]");
+            }
+
+            $status = $info['http_code'] ?? 0;
+            $next = $info['redirect_url'] ?? '';
+
+            if (!$guard || $next === '' || !in_array($status, [301, 302, 303, 307, 308], true)) {
+                break;
+            }
+
+            if ((int) $request['maxRedirects'] <= 0) {
+                // maxRedirects 0 means "do not follow": hand back the redirect itself
+                break;
+            }
+
+            if ($redirectsLeft <= 0) {
+                throw new \Exception("Fetch: Maximum ({$request['maxRedirects']}) redirects followed [$url]");
+            }
+
+            $redirectsLeft--;
+            $url = $next;
+
+            // like a browser, a 303 (or a 301/302 after a POST) is followed with a plain GET
+            if ($status === 303 || ($status !== 307 && $status !== 308 && $request['method'] === static::POST)) {
+                unset(
+                    $curlOptions[CURLOPT_POST],
+                    $curlOptions[CURLOPT_POSTFIELDS],
+                    $curlOptions[CURLOPT_CUSTOMREQUEST],
+                    $curlOptions[CURLOPT_NOBODY]
+                );
+
+                $curlOptions[CURLOPT_HTTPGET] = true;
+            }
         }
 
         // Split the full response in its headers and body

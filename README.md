@@ -54,6 +54,74 @@ Or with composer:
 composer require leafs/fetch
 ```
 
+## Guarding urls you did not write
+
+When a url comes from somebody else, like a webhook or a callback address a user typed in, turn on `guard` before you call it:
+
+```php
+$webhookUrl = request()->get('webhook_url');
+
+$res = fetch([
+  'url' => $webhookUrl,
+  'guard' => true,
+]);
+
+return response()->json($res->data);
+```
+
+Without the guard, a user can point your server at itself or at another service on your network, and the request arrives from an address your firewall trusts. A guarded request refuses:
+
+- your app's own hosts (the host of the current request is added for you)
+- private and local addresses, and the cloud metadata address
+- anything that is not `http` or `https` on port 80 or 443
+- urls with a username and password in them
+
+It also checks every redirect the same way, connects to the exact address it checked, and keeps your `Authorization` header from following a redirect to a different host.
+
+A refused url throws a `Leaf\UrlBlockedException`, and a line is written to your error log so you can see that somebody tried:
+
+```php
+use Leaf\UrlBlockedException;
+
+try {
+  $res = fetch([
+    'url' => $webhookUrl,
+    'guard' => true,
+  ]);
+} catch (UrlBlockedException $e) {
+  return response()->json(['error' => 'That address is not allowed'], 422);
+}
+```
+
+You can pass options in place of `true`:
+
+```php
+$res = fetch([
+  'url' => $webhookUrl,
+  'guard' => [
+    'ownHosts' => ['example.com', '*.example.com'],
+    'allow' => ['hooks.partner.com'],
+    'onBlock' => function ($verdict) {
+      // $verdict['host'] and $verdict['reason'] tell you who tried what
+    },
+  ],
+]);
+```
+
+To check a url without calling it, use the guard directly:
+
+```php
+use Leaf\UrlGuard;
+
+$verdict = UrlGuard::check($webhookUrl);
+
+if (!$verdict['allowed']) {
+  return response()->json(['error' => $verdict['reason']], 422);
+}
+```
+
+The guard only covers requests your app makes. A private route that lets callers in by their address still needs to check who is signed in.
+
 ## Stay In Touch
 
 - [Twitter](https://twitter.com/leafphp)
