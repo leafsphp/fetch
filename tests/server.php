@@ -48,6 +48,13 @@ if ($path === '/basic-auth') {
     return;
 }
 
+if ($path === '/redirect-to') {
+    http_response_code((int) ($_GET['status'] ?? 302));
+    header('Location: ' . ($_GET['to'] ?? '/echo'));
+
+    return;
+}
+
 if ($path === '/redirect') {
     http_response_code(302);
     header('Location: /echo');

@@ -1,0 +1,497 @@
+{
+  "version": 1,
+  "about": "Shared test list for the Shield URL guard. Every implementation must give the same answer for every case, using the dns map below in place of real lookups.",
+  "config": {
+    "ports": [
+      80,
+      443
+    ],
+    "own_hosts": [
+      "app.example.test",
+      "*.app.example.test"
+    ],
+    "allow_hosts": [
+      "hooks.partner.example.test"
+    ]
+  },
+  "dns": {
+    "public.example.test": [
+      "93.184.216.34"
+    ],
+    "v6.example.test": [
+      "2606:2800:220:1:248:1893:25c8:1946"
+    ],
+    "internal.example.test": [
+      "10.0.0.5"
+    ],
+    "mixed.example.test": [
+      "93.184.216.34",
+      "127.0.0.1"
+    ],
+    "v6local.example.test": [
+      "::1"
+    ],
+    "metadata.example.test": [
+      "169.254.169.254"
+    ],
+    "gone.example.test": [],
+    "localhost": [
+      "127.0.0.1"
+    ],
+    "app.example.test": [
+      "93.184.216.34"
+    ],
+    "api.app.example.test": [
+      "93.184.216.34"
+    ],
+    "notapp.example.test": [
+      "93.184.216.34"
+    ],
+    "app.example.test.evil.test": [
+      "93.184.216.34"
+    ],
+    "hooks.partner.example.test": [
+      "10.0.0.9"
+    ]
+  },
+  "cases": [
+    {
+      "url": "http://public.example.test/",
+      "allow": true,
+      "reason": "ok",
+      "note": "plain public site"
+    },
+    {
+      "url": "https://public.example.test/path?x=1",
+      "allow": true,
+      "reason": "ok",
+      "note": "path and query are kept"
+    },
+    {
+      "url": "https://public.example.test:443/",
+      "allow": true,
+      "reason": "ok",
+      "note": "default port written out"
+    },
+    {
+      "url": "HTTPS://PUBLIC.EXAMPLE.TEST/",
+      "allow": true,
+      "reason": "ok",
+      "note": "scheme and host are case-insensitive"
+    },
+    {
+      "url": "https://public.example.test./",
+      "allow": true,
+      "reason": "ok",
+      "note": "a trailing dot is the same host"
+    },
+    {
+      "url": "http://93.184.216.34/",
+      "allow": true,
+      "reason": "ok",
+      "note": "public address written directly"
+    },
+    {
+      "url": "https://v6.example.test/",
+      "allow": true,
+      "reason": "ok",
+      "note": "public IPv6 name"
+    },
+    {
+      "url": "http://[2606:2800:220:1:248:1893:25c8:1946]/",
+      "allow": true,
+      "reason": "ok",
+      "note": "public IPv6 address written directly"
+    },
+    {
+      "url": "http://[::ffff:93.184.216.34]/",
+      "allow": true,
+      "reason": "ok",
+      "note": "IPv4 inside IPv6 is judged by the IPv4 address"
+    },
+    {
+      "url": "http://172.32.0.1/",
+      "allow": true,
+      "reason": "ok",
+      "note": "just outside 172.16.0.0/12"
+    },
+    {
+      "url": "http://100.128.0.1/",
+      "allow": true,
+      "reason": "ok",
+      "note": "just outside 100.64.0.0/10"
+    },
+    {
+      "url": "http://11.0.0.1/",
+      "allow": true,
+      "reason": "ok",
+      "note": "just outside 10.0.0.0/8"
+    },
+    {
+      "url": "http://169.255.0.1/",
+      "allow": true,
+      "reason": "ok",
+      "note": "just outside 169.254.0.0/16"
+    },
+    {
+      "url": "https://notapp.example.test/",
+      "allow": true,
+      "reason": "ok",
+      "note": "shares an ending with an own host but is a different name"
+    },
+    {
+      "url": "https://app.example.test.evil.test/",
+      "allow": true,
+      "reason": "ok",
+      "note": "own host used as a prefix of someone else's name"
+    },
+    {
+      "url": "https://hooks.partner.example.test/",
+      "allow": true,
+      "reason": "ok",
+      "note": "private address, but the host is on the allow list"
+    },
+    {
+      "url": "",
+      "allow": false,
+      "reason": "bad_url",
+      "note": "empty"
+    },
+    {
+      "url": "not a url",
+      "allow": false,
+      "reason": "bad_url",
+      "note": "no scheme"
+    },
+    {
+      "url": "/relative/path",
+      "allow": false,
+      "reason": "bad_url",
+      "note": "relative"
+    },
+    {
+      "url": "//public.example.test/",
+      "allow": false,
+      "reason": "bad_url",
+      "note": "scheme missing"
+    },
+    {
+      "url": "http://",
+      "allow": false,
+      "reason": "bad_url",
+      "note": "no host"
+    },
+    {
+      "url": "http://public.example.test/a b",
+      "allow": false,
+      "reason": "bad_url",
+      "note": "space in the address"
+    },
+    {
+      "url": "http://public.example.test/\n",
+      "allow": false,
+      "reason": "bad_url",
+      "note": "control character"
+    },
+    {
+      "url": "http://public.example.test\\@127.0.0.1/",
+      "allow": false,
+      "reason": "bad_url",
+      "note": "backslash, which libraries read differently"
+    },
+    {
+      "url": "ftp://public.example.test/",
+      "allow": false,
+      "reason": "bad_scheme",
+      "note": "only http and https"
+    },
+    {
+      "url": "file:///etc/passwd",
+      "allow": false,
+      "reason": "bad_scheme",
+      "note": "local files"
+    },
+    {
+      "url": "gopher://public.example.test/",
+      "allow": false,
+      "reason": "bad_scheme",
+      "note": "gopher can speak to other services"
+    },
+    {
+      "url": "javascript:alert(1)",
+      "allow": false,
+      "reason": "bad_scheme",
+      "note": "not a network address"
+    },
+    {
+      "url": "http://user:pass@public.example.test/",
+      "allow": false,
+      "reason": "credentials",
+      "note": "name and password in the address"
+    },
+    {
+      "url": "http://public.example.test@127.0.0.1/",
+      "allow": false,
+      "reason": "credentials",
+      "note": "a trusted-looking name hiding the real host"
+    },
+    {
+      "url": "http://public.example.test:8080/",
+      "allow": false,
+      "reason": "bad_port",
+      "note": "port outside the allowed list"
+    },
+    {
+      "url": "http://public.example.test:22/",
+      "allow": false,
+      "reason": "bad_port",
+      "note": "SSH port"
+    },
+    {
+      "url": "https://public.example.test:6379/",
+      "allow": false,
+      "reason": "bad_port",
+      "note": "database port"
+    },
+    {
+      "url": "http://2130706433/",
+      "allow": false,
+      "reason": "bad_host",
+      "note": "127.0.0.1 written as one number"
+    },
+    {
+      "url": "http://0x7f000001/",
+      "allow": false,
+      "reason": "bad_host",
+      "note": "127.0.0.1 written in hex"
+    },
+    {
+      "url": "http://0177.0.0.1/",
+      "allow": false,
+      "reason": "bad_host",
+      "note": "127.0.0.1 written in octal"
+    },
+    {
+      "url": "http://127.1/",
+      "allow": false,
+      "reason": "bad_host",
+      "note": "short form of 127.0.0.1"
+    },
+    {
+      "url": "http://0/",
+      "allow": false,
+      "reason": "bad_host",
+      "note": "short form of 0.0.0.0"
+    },
+    {
+      "url": "http://exa_mple!.test/",
+      "allow": false,
+      "reason": "bad_host",
+      "note": "characters that cannot be in a host name"
+    },
+    {
+      "url": "https://app.example.test/admin",
+      "allow": false,
+      "reason": "own_host",
+      "note": "the app's own name"
+    },
+    {
+      "url": "https://APP.example.test/",
+      "allow": false,
+      "reason": "own_host",
+      "note": "own name in another case"
+    },
+    {
+      "url": "https://app.example.test./",
+      "allow": false,
+      "reason": "own_host",
+      "note": "own name with a trailing dot"
+    },
+    {
+      "url": "https://api.app.example.test/",
+      "allow": false,
+      "reason": "own_host",
+      "note": "covered by the wildcard"
+    },
+    {
+      "url": "http://gone.example.test/",
+      "allow": false,
+      "reason": "unresolvable",
+      "note": "name with no address"
+    },
+    {
+      "url": "http://127.0.0.1/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "loopback"
+    },
+    {
+      "url": "http://127.255.255.254/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "anywhere in 127.0.0.0/8"
+    },
+    {
+      "url": "http://localhost/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "name for loopback"
+    },
+    {
+      "url": "http://0.0.0.0/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "this host"
+    },
+    {
+      "url": "http://10.0.0.5/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "private"
+    },
+    {
+      "url": "http://172.16.0.1/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "private"
+    },
+    {
+      "url": "http://172.31.255.255/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "end of 172.16.0.0/12"
+    },
+    {
+      "url": "http://192.168.1.1/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "private"
+    },
+    {
+      "url": "http://169.254.169.254/latest/meta-data/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "cloud metadata address"
+    },
+    {
+      "url": "http://100.64.0.1/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "carrier shared range"
+    },
+    {
+      "url": "http://198.18.0.1/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "benchmark range"
+    },
+    {
+      "url": "http://192.0.2.1/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "documentation range"
+    },
+    {
+      "url": "http://224.0.0.1/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "multicast"
+    },
+    {
+      "url": "http://255.255.255.255/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "broadcast"
+    },
+    {
+      "url": "http://[::1]/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "IPv6 loopback"
+    },
+    {
+      "url": "http://[::]/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "IPv6 unspecified"
+    },
+    {
+      "url": "http://[fc00::1]/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "IPv6 private"
+    },
+    {
+      "url": "http://[fd12:3456:789a::1]/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "IPv6 private"
+    },
+    {
+      "url": "http://[fe80::1]/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "IPv6 link-local"
+    },
+    {
+      "url": "http://[ff02::1]/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "IPv6 multicast"
+    },
+    {
+      "url": "http://[2001:db8::1]/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "IPv6 documentation range"
+    },
+    {
+      "url": "http://[::ffff:127.0.0.1]/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "loopback inside IPv6"
+    },
+    {
+      "url": "http://[::ffff:10.0.0.1]/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "private address inside IPv6"
+    },
+    {
+      "url": "http://[64:ff9b::7f00:1]/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "loopback through the NAT64 prefix"
+    },
+    {
+      "url": "http://127.0.0.1#@public.example.test/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "the real host is before the #"
+    },
+    {
+      "url": "http://internal.example.test/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "public-looking name with a private address"
+    },
+    {
+      "url": "http://mixed.example.test/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "one of its addresses is loopback"
+    },
+    {
+      "url": "http://v6local.example.test/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "name for IPv6 loopback"
+    },
+    {
+      "url": "http://metadata.example.test/",
+      "allow": false,
+      "reason": "blocked_address",
+      "note": "name for the metadata address"
+    }
+  ]
+}
