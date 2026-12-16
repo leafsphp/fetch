@@ -54,6 +54,35 @@ Or with composer:
 composer require leafs/fetch
 ```
 
+## Making several requests at once
+
+`fetch()->all()` sends a list of requests at the same time and waits for all of them. Three calls that take 300 ms each come back in about 300 ms, where calling them one after the other takes 900.
+
+```php
+$responses = fetch()->all([
+    'users' => 'https://api.example.com/users',
+    'orders' => 'https://api.example.com/orders',
+]);
+
+$users = $responses['users']->data;
+$orders = $responses['orders']->data;
+```
+
+Each entry is a url or a full request, and the responses come back under the keys you used. A second argument applies to every request in the list, and its `concurrency` key caps how many run at once:
+
+```php
+$responses = fetch()->all([
+    'profile' => '/me',
+    'invite' => [
+        'url' => '/invites',
+        'method' => 'POST',
+        'data' => ['email' => $email],
+    ],
+], ['timeout' => 5, 'concurrency' => 10]);
+```
+
+If any request fails to connect or times out, `all()` throws once the others have finished, the same way a single `fetch()` does. A 404 or a 500 is a response like any other and is not thrown.
+
 ## Guarding urls you did not write
 
 When a url comes from somebody else, like a webhook or a callback address a user typed in, turn on `guard` before you call it:

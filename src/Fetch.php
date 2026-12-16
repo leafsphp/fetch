@@ -173,12 +173,142 @@ class Fetch
     }
 
     /**
+     * Make several requests at the same time and wait for all of them.
+     *
+     * Each entry is a url or a request array, and the responses come back
+     * under the same keys. `$config` is applied to every request, and its
+     * `concurrency` key caps how many run at once (0 means no cap).
+     *
+     * @param array $requests
+     * @param array $config
+     * @return array
+     * @throws \Exception If any of the requests fails
+     */
+    public static function all(array $requests, array $config = [])
+    {
+        $limit = (int) ($config['concurrency'] ?? 0);
+        unset($config['concurrency']);
+
+        $states = [];
+
+        foreach ($requests as $key => $request) {
+            if (is_string($request)) {
+                $request = ['url' => $request];
+            }
+
+            if (!is_array($request)) {
+                throw new \InvalidArgumentException("Fetch: request [$key] must be a url or an array of options");
+            }
+
+            $states[$key] = static::prepare(array_merge(static::$options, $config, $request));
+        }
+
+        if (empty($states)) {
+            return [];
+        }
+
+        $multi = curl_multi_init();
+
+        if ($limit > 0) {
+            curl_multi_setopt($multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, $limit);
+        }
+
+        $pending = [];
+        $responses = [];
+        $failures = [];
+
+        foreach ($states as $key => &$state) {
+            try {
+                $handle = static::hop($state);
+                $pending[spl_object_id($handle)] = $key;
+
+                curl_multi_add_handle($multi, $handle);
+            } catch (\Throwable $error) {
+                $failures[$key] = $error;
+            }
+        }
+
+        unset($state);
+
+        while (!empty($pending)) {
+            curl_multi_exec($multi, $running);
+
+            while ($done = curl_multi_info_read($multi)) {
+                $handle = $done['handle'];
+                $key = $pending[spl_object_id($handle)];
+                $error = '';
+
+                if ($done['result'] !== CURLE_OK) {
+                    $error = curl_error($handle) ?: curl_strerror($done['result']);
+                }
+
+                $response = (string) curl_multi_getcontent($handle);
+                $info = curl_getinfo($handle);
+
+                unset($pending[spl_object_id($handle)]);
+                curl_multi_remove_handle($multi, $handle);
+
+                try {
+                    if (static::settle($states[$key], $error, $info)) {
+                        $responses[$key] = static::respond($states[$key]['request'], $response, $info);
+
+                        continue;
+                    }
+
+                    // a guarded request was redirected: check the next address and go again
+                    $handle = static::hop($states[$key]);
+                    $pending[spl_object_id($handle)] = $key;
+
+                    curl_multi_add_handle($multi, $handle);
+                } catch (\Throwable $error) {
+                    $failures[$key] = $error;
+                }
+            }
+
+            if (!empty($pending) && $running && curl_multi_select($multi, 1.0) === -1) {
+                usleep(1000);
+            }
+        }
+
+        curl_multi_close($multi);
+
+        if (!empty($failures)) {
+            throw reset($failures);
+        }
+
+        $ordered = [];
+
+        foreach ($states as $key => $unused) {
+            $ordered[$key] = $responses[$key];
+        }
+
+        return $ordered;
+    }
+
+    /**
      * @throws \Exception
      */
     private static function call($request)
     {
-        static::$handler = curl_init();
+        $state = static::prepare($request);
 
+        while (true) {
+            $handle = static::hop($state);
+            $response = curl_exec($handle);
+
+            if (static::settle($state, curl_error($handle), curl_getinfo($handle))) {
+                break;
+            }
+        }
+
+        return static::respond($request, (string) $response, curl_getinfo($handle));
+    }
+
+    /**
+     * Turn a request into the curl options and redirect state needed to send it
+     */
+    private static function prepare(array $request): array
+    {
         $curlOptions = [
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_FOLLOWLOCATION => true,
@@ -251,89 +381,119 @@ class Fetch
         }
 
         $guard = $request['guard'] ?? false;
-        $guardOptions = is_array($guard) ? $guard : [];
-        $redirectsLeft = (int) $request['maxRedirects'];
-        $firstHost = null;
 
-        while (true) {
-            if ($guard) {
-                // curl never picks the destination of a guarded request: every hop is
-                // checked, pinned to the address that was checked, and kept to http(s).
-                // These are set after the user's curl options so they cannot be undone.
-                $verdict = UrlGuard::assert($url, $guardOptions);
-                $url = $verdict['url'];
-                $firstHost ??= $verdict['host'];
+        return [
+            'request' => $request,
+            'curl' => $curlOptions,
+            'url' => $url,
+            'guard' => $guard,
+            'guardOptions' => is_array($guard) ? $guard : [],
+            'redirectsLeft' => (int) $request['maxRedirects'],
+            'firstHost' => null,
+        ];
+    }
 
-                if ($verdict['host'] !== $firstHost) {
-                    // credentials stay with the host they were meant for
-                    unset($curlOptions[CURLOPT_USERPWD], $curlOptions[CURLOPT_HTTPAUTH]);
+    /**
+     * Build the curl handle for the address a request is about to call
+     *
+     * @throws UrlBlockedException
+     */
+    private static function hop(array &$state): \CurlHandle
+    {
+        if ($state['guard']) {
+            // curl never picks the destination of a guarded request: every hop is
+            // checked, pinned to the address that was checked, and kept to http(s).
+            // These are set after the user's curl options so they cannot be undone.
+            $verdict = UrlGuard::assert($state['url'], $state['guardOptions']);
+            $state['url'] = $verdict['url'];
+            $state['firstHost'] ??= $verdict['host'];
 
-                    $curlOptions[CURLOPT_HTTPHEADER] = array_values(array_filter(
-                        $curlOptions[CURLOPT_HTTPHEADER] ?? [],
-                        fn ($line) => !preg_match('/^(authorization|cookie|proxy-authorization)\s*:/i', $line)
-                    ));
-                }
+            if ($verdict['host'] !== $state['firstHost']) {
+                // credentials stay with the host they were meant for
+                unset($state['curl'][CURLOPT_USERPWD], $state['curl'][CURLOPT_HTTPAUTH]);
 
-                $curlOptions[CURLOPT_URL] = $url;
-                $curlOptions[CURLOPT_FOLLOWLOCATION] = false;
-                $curlOptions[CURLOPT_PROTOCOLS] = CURLPROTO_HTTP | CURLPROTO_HTTPS;
-                $curlOptions[CURLOPT_RESOLVE] = $verdict['pin'] === null ? [] : [$verdict['pin']];
-
-                static::$handler = curl_init();
+                $state['curl'][CURLOPT_HTTPHEADER] = array_values(array_filter(
+                    $state['curl'][CURLOPT_HTTPHEADER] ?? [],
+                    fn ($line) => !preg_match('/^(authorization|cookie|proxy-authorization)\s*:/i', $line)
+                ));
             }
 
-            curl_setopt_array(static::$handler, $curlOptions);
-
-            $requestStartedAt = microtime(true);
-            $response = curl_exec(static::$handler);
-            $error = curl_error(static::$handler);
-            $info = self::getInfo();
-
-            if (function_exists('crash')) {
-                // outbound calls are prime crash-journey material: url + status
-                // + duration only, never request or response bodies
-                crash()->leaveCrumb("{$request['method']} $url", 'http', [
-                    'status' => $info['http_code'] ?? 0,
-                    'ms' => round((microtime(true) - $requestStartedAt) * 1000),
-                ], false);
-            }
-
-            if ($error) {
-                throw new \Exception("Fetch: $error [$url]");
-            }
-
-            $status = $info['http_code'] ?? 0;
-            $next = $info['redirect_url'] ?? '';
-
-            if (!$guard || $next === '' || !in_array($status, [301, 302, 303, 307, 308], true)) {
-                break;
-            }
-
-            if ((int) $request['maxRedirects'] <= 0) {
-                // maxRedirects 0 means "do not follow": hand back the redirect itself
-                break;
-            }
-
-            if ($redirectsLeft <= 0) {
-                throw new \Exception("Fetch: Maximum ({$request['maxRedirects']}) redirects followed [$url]");
-            }
-
-            $redirectsLeft--;
-            $url = $next;
-
-            // like a browser, a 303 (or a 301/302 after a POST) is followed with a plain GET
-            if ($status === 303 || ($status !== 307 && $status !== 308 && $request['method'] === static::POST)) {
-                unset(
-                    $curlOptions[CURLOPT_POST],
-                    $curlOptions[CURLOPT_POSTFIELDS],
-                    $curlOptions[CURLOPT_CUSTOMREQUEST],
-                    $curlOptions[CURLOPT_NOBODY]
-                );
-
-                $curlOptions[CURLOPT_HTTPGET] = true;
-            }
+            $state['curl'][CURLOPT_URL] = $state['url'];
+            $state['curl'][CURLOPT_FOLLOWLOCATION] = false;
+            $state['curl'][CURLOPT_PROTOCOLS] = CURLPROTO_HTTP | CURLPROTO_HTTPS;
+            $state['curl'][CURLOPT_RESOLVE] = $verdict['pin'] === null ? [] : [$verdict['pin']];
         }
 
+        static::$handler = curl_init();
+
+        curl_setopt_array(static::$handler, $state['curl']);
+
+        return static::$handler;
+    }
+
+    /**
+     * Deal with a finished hop. Returns true when the request is over, and
+     * false when a guarded request was redirected and has another hop to make.
+     *
+     * @throws \Exception
+     */
+    private static function settle(array &$state, string $error, array $info): bool
+    {
+        $request = $state['request'];
+        $url = $state['url'];
+
+        if (function_exists('crash')) {
+            // outbound calls are prime crash-journey material: url + status
+            // + duration only, never request or response bodies
+            crash()->leaveCrumb("{$request['method']} $url", 'http', [
+                'status' => $info['http_code'] ?? 0,
+                'ms' => round(($info['total_time'] ?? 0) * 1000),
+            ], false);
+        }
+
+        if ($error) {
+            throw new \Exception("Fetch: $error [$url]");
+        }
+
+        $status = $info['http_code'] ?? 0;
+        $next = $info['redirect_url'] ?? '';
+
+        if (!$state['guard'] || $next === '' || !in_array($status, [301, 302, 303, 307, 308], true)) {
+            return true;
+        }
+
+        if ((int) $request['maxRedirects'] <= 0) {
+            // maxRedirects 0 means "do not follow": hand back the redirect itself
+            return true;
+        }
+
+        if ($state['redirectsLeft'] <= 0) {
+            throw new \Exception("Fetch: Maximum ({$request['maxRedirects']}) redirects followed [$url]");
+        }
+
+        $state['redirectsLeft']--;
+        $state['url'] = $next;
+
+        // like a browser, a 303 (or a 301/302 after a POST) is followed with a plain GET
+        if ($status === 303 || ($status !== 307 && $status !== 308 && $request['method'] === static::POST)) {
+            unset(
+                $state['curl'][CURLOPT_POST],
+                $state['curl'][CURLOPT_POSTFIELDS],
+                $state['curl'][CURLOPT_CUSTOMREQUEST],
+                $state['curl'][CURLOPT_NOBODY]
+            );
+
+            $state['curl'][CURLOPT_HTTPGET] = true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Build the response object from what curl returned
+     */
+    private static function respond(array $request, string $response, array $info): object
+    {
         // Split the full response in its headers and body
         $headerSize = $info['header_size'];
         $header = substr($response, 0, $headerSize);

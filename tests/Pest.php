@@ -48,7 +48,11 @@ function bootEchoServer(): void
     $process = proc_open(
         [PHP_BINARY, '-S', FETCH_TEST_HOST . ':' . FETCH_TEST_PORT, __DIR__ . '/server.php'],
         [1 => ['file', sys_get_temp_dir() . '/fetch-test-server.log', 'a'], 2 => ['file', sys_get_temp_dir() . '/fetch-test-server.log', 'a']],
-        $pipes
+        $pipes,
+        null,
+        // several workers, so the server can answer requests that arrive together
+        // (PHP ignores this on Windows, where the built-in server has one worker)
+        array_merge(getenv(), ['PHP_CLI_SERVER_WORKERS' => '6'])
     );
 
     if (!is_resource($process)) {
