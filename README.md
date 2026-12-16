@@ -68,7 +68,7 @@ $users = $responses['users']->data;
 $orders = $responses['orders']->data;
 ```
 
-Each entry is a url or a full request, and the responses come back under the keys you used. A second argument applies to every request in the list, and its `concurrency` key caps how many run at once:
+Each entry is a url or a full request, and the responses come back under the keys you used. A second argument applies to every request in the list. Its `concurrency` key sets how many run at once, which is 10 unless you change it. The rest of the list waits its turn:
 
 ```php
 $responses = fetch()->all([
@@ -78,7 +78,7 @@ $responses = fetch()->all([
         'method' => 'POST',
         'data' => ['email' => $email],
     ],
-], ['timeout' => 5, 'concurrency' => 10]);
+], ['timeout' => 5, 'concurrency' => 20]);
 ```
 
 If any request fails to connect or times out, `all()` throws once the others have finished, the same way a single `fetch()` does. A 404 or a 500 is a response like any other and is not thrown.

@@ -78,6 +78,10 @@ class Fetch
         // the cloud metadata address, and checks every redirect the same way.
         // Pass true, or an array of UrlGuard options like ['ownHosts' => [...]].
         'guard' => false,
+
+        // `concurrency` is how many requests Fetch::all() runs at the same time.
+        // The rest of the list waits its turn. 0 removes the cap.
+        'concurrency' => 10,
     ];
 
     /**
@@ -177,7 +181,7 @@ class Fetch
      *
      * Each entry is a url or a request array, and the responses come back
      * under the same keys. `$config` is applied to every request, and its
-     * `concurrency` key caps how many run at once (0 means no cap).
+     * `concurrency` key sets how many run at once (10 by default, 0 for no cap).
      *
      * @param array $requests
      * @param array $config
@@ -186,8 +190,7 @@ class Fetch
      */
     public static function all(array $requests, array $config = [])
     {
-        $limit = (int) ($config['concurrency'] ?? 0);
-        unset($config['concurrency']);
+        $limit = (int) ($config['concurrency'] ?? static::$options['concurrency']);
 
         $states = [];
 

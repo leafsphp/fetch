@@ -86,6 +86,32 @@ test('concurrency caps how many requests run at once', function () {
     expect(microtime(true) - $startedAt)->toBeGreaterThan(1.9);
 });
 
+test('no more than ten requests run at once unless you say so', function () {
+    $options = new ReflectionProperty(Fetch::class, 'options');
+
+    expect($options->getValue()['concurrency'])->toBe(10);
+});
+
+test('the concurrency default can be changed with config', function () {
+    Fetch::config(['concurrency' => 1]);
+
+    $startedAt = microtime(true);
+
+    try {
+        Fetch::all([serverUrl('/slow?s=1'), serverUrl('/slow?s=1')]);
+    } finally {
+        Fetch::config(['concurrency' => 10]);
+    }
+
+    expect(microtime(true) - $startedAt)->toBeGreaterThan(1.9);
+});
+
+test('concurrency 0 removes the cap', function () {
+    $responses = Fetch::all(array_fill(0, 12, serverUrl('/echo')), ['concurrency' => 0]);
+
+    expect($responses)->toHaveCount(12);
+});
+
 test('all() throws when one of the requests fails', function () {
     Fetch::all([
         'up' => serverUrl('/echo'),
