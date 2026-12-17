@@ -42,9 +42,10 @@ class Fetch
         'params' => [],
 
         // `data` is the data sent as the request body. Arrays are JSON encoded
-        // by default; set a Content-Type of application/x-www-form-urlencoded
-        // to send classic form encoding instead. On GET requests, `data` is
-        // appended to the URL as query parameters.
+        // and sent as application/json by default; set a Content-Type of
+        // application/x-www-form-urlencoded to send classic form encoding
+        // instead. A string is sent as it is, so set its Content-Type yourself.
+        // On GET requests, `data` is appended to the URL as query parameters.
         'data' => [],
 
         // `timeout` specifies the number of SECONDS before the request times out.
@@ -353,10 +354,25 @@ class Fetch
                 $curlOptions[CURLOPT_CUSTOMREQUEST] = $request['method'];
             }
 
-            if (static::hasHeader($request['headers'], 'Content-Type', 'application/x-www-form-urlencoded')) {
-                $curlOptions[CURLOPT_POSTFIELDS] = http_build_query($request['data']);
+            $data = $request['data'];
+
+            if ($data === null || $data === '' || $data === []) {
+                // nothing to send. POST still needs an empty body, or curl waits for one
+                if ($request['method'] === static::POST) {
+                    $curlOptions[CURLOPT_POSTFIELDS] = '';
+                }
+            } elseif (is_string($data)) {
+                // a string is a body the caller already encoded, so it goes out untouched
+                $curlOptions[CURLOPT_POSTFIELDS] = $data;
+            } elseif (static::hasHeader($request['headers'], 'Content-Type', 'application/x-www-form-urlencoded')) {
+                $curlOptions[CURLOPT_POSTFIELDS] = http_build_query($data);
             } else {
-                $curlOptions[CURLOPT_POSTFIELDS] = json_encode($request['data']);
+                $curlOptions[CURLOPT_POSTFIELDS] = json_encode($data);
+
+                // without this curl labels the JSON body as a form
+                if (!static::hasHeader($request['headers'], 'Content-Type')) {
+                    $curlOptions[CURLOPT_HTTPHEADER][] = 'Content-Type: application/json';
+                }
             }
         } elseif (is_array($request['data']) && !empty($request['data'])) {
             $queryParams = array_merge($request['data'], $queryParams);
@@ -583,13 +599,13 @@ class Fetch
     }
 
     /**
-     * Case-insensitively check whether a header is set to a given value
+     * Case-insensitively check whether a header is set, or set to a given value
      */
-    private static function hasHeader(array $headers, string $name, string $value): bool
+    private static function hasHeader(array $headers, string $name, ?string $value = null): bool
     {
         foreach ($headers as $key => $headerValue) {
             if (strcasecmp($key, $name) === 0) {
-                return stripos($headerValue, $value) !== false;
+                return $value === null || stripos((string) $headerValue, $value) !== false;
             }
         }
 
