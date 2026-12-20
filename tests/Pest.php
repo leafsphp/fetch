@@ -11,6 +11,23 @@ function serverUrl(string $path = ''): string
 }
 
 /**
+ * The same echo server on a port of its own. $number is 1 or 2.
+ *
+ * A test that needs requests answered at the same time sends each one to a
+ * different server. One built-in server cannot promise that: on Windows it
+ * has a single worker, and on Linux one worker sometimes takes every
+ * connection that arrives together and answers them in turn.
+ */
+function spareServerUrl(int $number, string $path = ''): string
+{
+    $port = FETCH_TEST_PORT + $number;
+
+    bootEchoServer($port);
+
+    return 'http://' . FETCH_TEST_HOST . ':' . $port . $path;
+}
+
+/**
  * Boot the echo server once for the whole suite and kill it on shutdown.
  */
 function canConnect(string $host, int $port): bool
@@ -30,23 +47,23 @@ function canConnect(string $host, int $port): bool
     return false;
 }
 
-function bootEchoServer(): void
+function bootEchoServer(int $port = FETCH_TEST_PORT): void
 {
-    static $booted = false;
+    static $booted = [];
 
-    if ($booted) {
+    if (isset($booted[$port])) {
         return;
     }
 
-    $booted = true;
+    $booted[$port] = true;
 
-    if (canConnect(FETCH_TEST_HOST, FETCH_TEST_PORT)) {
+    if (canConnect(FETCH_TEST_HOST, $port)) {
         // a previous run left the server up — just reuse it
         return;
     }
 
     $process = proc_open(
-        [PHP_BINARY, '-S', FETCH_TEST_HOST . ':' . FETCH_TEST_PORT, __DIR__ . '/server.php'],
+        [PHP_BINARY, '-S', FETCH_TEST_HOST . ':' . $port, __DIR__ . '/server.php'],
         [1 => ['file', sys_get_temp_dir() . '/fetch-test-server.log', 'a'], 2 => ['file', sys_get_temp_dir() . '/fetch-test-server.log', 'a']],
         $pipes,
         null,
@@ -69,14 +86,14 @@ function bootEchoServer(): void
     $deadline = microtime(true) + 10;
 
     while (microtime(true) < $deadline) {
-        if (canConnect(FETCH_TEST_HOST, FETCH_TEST_PORT)) {
+        if (canConnect(FETCH_TEST_HOST, $port)) {
             return;
         }
 
         usleep(100000);
     }
 
-    throw new RuntimeException('Test echo server did not come up on port ' . FETCH_TEST_PORT);
+    throw new RuntimeException('Test echo server did not come up on port ' . $port);
 }
 
 uses()
