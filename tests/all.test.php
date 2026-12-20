@@ -61,19 +61,23 @@ test('all() uses baseUrl like any other request', function () {
 });
 
 test('all() runs its requests at the same time', function () {
+    // one server each, so the answers can only arrive together if the
+    // requests really were sent together
+    $urls = [
+        serverUrl('/slow?s=1'),
+        spareServerUrl(1, '/slow?s=1'),
+        spareServerUrl(2, '/slow?s=1'),
+    ];
+
     $startedAt = microtime(true);
 
-    $responses = Fetch::all([
-        serverUrl('/slow?s=1'),
-        serverUrl('/slow?s=1'),
-        serverUrl('/slow?s=1'),
-    ]);
+    $responses = Fetch::all($urls);
 
     $seconds = microtime(true) - $startedAt;
 
     expect($responses)->toHaveCount(3);
     expect($seconds)->toBeLessThan(2.5);
-})->skip(PHP_OS_FAMILY === 'Windows', 'the built-in server answers one request at a time on Windows');
+});
 
 test('concurrency caps how many requests run at once', function () {
     $startedAt = microtime(true);
