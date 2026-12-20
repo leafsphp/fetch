@@ -149,6 +149,47 @@ if (!$verdict['allowed']) {
 }
 ```
 
+### What comes back
+
+The server at that url belongs to somebody else, so its answer is as untrusted as the url was. A guarded request reads it under limits:
+
+- reading stops at 1 MiB, so a huge answer cannot fill memory
+- the whole request has 30 seconds, unless you set `timeout`
+- a compressed answer is handed back as it arrived, because a few bytes on the wire can expand into gigabytes
+- cookies from the answer are not kept
+
+Change the limits with `maxBytes` and `maxSeconds`. A webhook answer is usually tiny, so a small cap is a good habit:
+
+```php
+$res = fetch([
+  'url' => $webhookUrl,
+  'method' => 'POST',
+  'data' => $payload,
+  'guard' => [
+    'maxBytes' => 65536,
+    'maxSeconds' => 10,
+  ],
+]);
+```
+
+An answer that breaks a limit throws a `Leaf\ResponseBlockedException` with the reason `response_too_large` or `response_too_slow`. It extends `UrlBlockedException`, so one catch covers both, and it reaches `onBlock` the same way.
+
+When you keep a record of a delivery, save the status and a short sample of the body, never the whole thing:
+
+```php
+use Leaf\UrlGuard;
+
+$status = $res->status;
+$sample = UrlGuard::excerpt($res->data);
+
+db()->insert('webhook_deliveries')->params([
+  'status' => $status,
+  'response' => $sample,
+])->execute();
+```
+
+`excerpt()` keeps the first 2,048 characters on one line, turns bytes that are not valid text into a placeholder, and removes the control characters that could forge a log line. A body that fetch already decoded from JSON is turned back into JSON first. It does not escape HTML, so escape the sample wherever you show it.
+
 The guard only covers requests your app makes. A private route that lets callers in by their address still needs to check who is signed in.
 
 ## Stay In Touch

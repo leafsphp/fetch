@@ -1,6 +1,7 @@
 <?php
 
 use Leaf\Fetch;
+use Leaf\ResponseBlockedException;
 use Leaf\UrlBlockedException;
 use Leaf\UrlGuard;
 
@@ -203,4 +204,131 @@ test('a guarded request with maxRedirects 0 hands back the redirect itself', fun
     $res = fetch(['url' => serverUrl('/redirect'), 'maxRedirects' => 0, 'guard' => localGuard()]);
 
     expect($res->status)->toBe(302);
+});
+
+dataset('guard excerpts', function () {
+    foreach (guardVectors()['excerpts'] as $case) {
+        yield $case['note'] => [$case['hex'], $case['limit'], $case['expected']];
+    }
+});
+
+test('the excerpt of an answer matches the shared test list', function (string $hex, int $limit, string $expected) {
+    expect(UrlGuard::excerpt(hex2bin($hex), $limit))->toBe($expected);
+})->with('guard excerpts');
+
+dataset('guard answers', function () {
+    foreach (guardVectors()['answers'] as $case) {
+        yield $case['note'] . ' → ' . $case['reason'] => [$case];
+    }
+});
+
+test('a guarded request reads an answer under the shared limits', function (array $case) {
+    $send = $case['send'];
+    $reason = 'ok';
+    $res = null;
+
+    try {
+        $res = fetch([
+            'url' => serverUrl('/answer'),
+            'params' => [
+                'bytes' => $send['bytes'],
+                'declare' => empty($send['declare_length']) ? 0 : 1,
+                'gzip' => empty($send['gzip']) ? 0 : 1,
+                'wait' => $send['wait_seconds'] ?? 0,
+                'between' => $send['seconds_between_bytes'] ?? 0,
+            ],
+            'rawResponse' => true,
+            'guard' => localGuard(['maxBytes' => $case['max_bytes'], 'maxSeconds' => $case['max_seconds']]),
+        ]);
+    } catch (ResponseBlockedException $error) {
+        $reason = $error->reason;
+    }
+
+    expect($reason)->toBe($case['reason']);
+
+    if ($reason === 'ok' && !empty($send['gzip'])) {
+        // handed back as it arrived: still gzip, and nowhere near its expanded size
+        expect(substr($res->data, 0, 2))->toBe("\x1f\x8b");
+        expect(strlen($res->data))->toBeLessThan($case['max_bytes']);
+    } elseif ($reason === 'ok') {
+        expect(strlen($res->data))->toBe($send['bytes']);
+    }
+})->with('guard answers');
+
+test('an answer cut off for size is a UrlBlockedException and reaches onBlock', function () {
+    $seen = null;
+
+    try {
+        fetch([
+            'url' => serverUrl('/answer?bytes=5000&secret=abc'),
+            'guard' => localGuard(['maxBytes' => 100, 'onBlock' => function ($verdict) use (&$seen) {
+                $seen = $verdict;
+            }]),
+        ]);
+    } catch (UrlBlockedException $error) {
+        expect($error)->toBeInstanceOf(ResponseBlockedException::class);
+        expect($error->getMessage())->not->toContain('secret');
+    }
+
+    expect($seen['reason'])->toBe('response_too_large');
+    expect($seen['host'])->toBe('127.0.0.1');
+    expect($seen['allowed'])->toBeFalse();
+});
+
+test('the default cap is 1 MiB and the default deadline is 30 seconds', function () {
+    expect(UrlGuard::limits())->toBe(['maxBytes' => 1048576, 'maxSeconds' => 30]);
+});
+
+test('a request that sets its own timeout keeps it under the guard', function () {
+    $started = microtime(true);
+
+    try {
+        fetch(['url' => serverUrl('/answer?bytes=5&wait=4'), 'timeout' => 1, 'guard' => localGuard(['maxSeconds' => 20])]);
+    } catch (ResponseBlockedException $error) {
+        expect($error->reason)->toBe('response_too_slow');
+    }
+
+    expect(microtime(true) - $started)->toBeLessThan(3);
+});
+
+test('a guarded request keeps no cookies from an answer', function () {
+    $jar = tempnam(sys_get_temp_dir(), 'fetch-jar');
+    $options = ['url' => serverUrl('/set-cookie'), 'curl' => [CURLOPT_COOKIEJAR => $jar, CURLOPT_COOKIEFILE => $jar], 'guard' => localGuard()];
+
+    fetch($options);
+    $second = fetch($options);
+
+    expect($second->data->cookie)->toBeNull();
+    expect(trim((string) @file_get_contents($jar)))->toBe('');
+
+    @unlink($jar);
+});
+
+test('an unguarded request is not capped', function () {
+    $res = fetch(['url' => serverUrl('/answer?bytes=3000000'), 'rawResponse' => true]);
+
+    expect(strlen($res->data))->toBe(3000000);
+});
+
+test('limits apply to guarded requests that run together', function () {
+    $caught = null;
+
+    try {
+        Fetch::all([
+            ['url' => serverUrl('/answer?bytes=10'), 'guard' => localGuard(['maxBytes' => 100])],
+            ['url' => serverUrl('/answer?bytes=5000'), 'guard' => localGuard(['maxBytes' => 100])],
+        ]);
+    } catch (ResponseBlockedException $error) {
+        $caught = $error->reason;
+    }
+
+    expect($caught)->toBe('response_too_large');
+});
+
+test('the excerpt of an answer fetch already decoded is its JSON', function () {
+    $res = fetch(['url' => serverUrl('/status/200'), 'guard' => localGuard()]);
+
+    expect(UrlGuard::excerpt($res->data))->toBe('{"status":200}');
+    expect(UrlGuard::excerpt(null))->toBe('');
+    expect(UrlGuard::excerpt(['note' => "line one\nline two"], 14))->toBe('{"note":"line ');
 });
