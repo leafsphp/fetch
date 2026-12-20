@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "about": "Shared test list for the Shield URL guard. Every implementation must give the same answer for every case, using the dns map below in place of real lookups.",
+  "about": "Shared test list for the Shield URL guard. Every implementation must give the same answer for every case, using the dns map below in place of real lookups. The excerpts and answers cover what comes back from an allowed request.",
   "config": {
     "ports": [
       80,
@@ -492,6 +492,235 @@
       "allow": false,
       "reason": "blocked_address",
       "note": "name for the metadata address"
+    }
+  ],
+  "excerpts": [
+    {
+      "hex": "4f4b",
+      "limit": 2048,
+      "expected": "OK",
+      "note": "a plain answer is kept as it is"
+    },
+    {
+      "hex": "7b227265636569766564223a747275657d",
+      "limit": 2048,
+      "expected": "{\"received\":true}",
+      "note": "a JSON answer is kept as text"
+    },
+    {
+      "hex": "3c7363726970743e616c6572742831293c2f7363726970743e",
+      "limit": 2048,
+      "expected": "<script>alert(1)</script>",
+      "note": "markup is kept: escaping is done where the text is shown"
+    },
+    {
+      "hex": "6f6b0d0a323032362d30312d30312030303a30303a30302061646d696e207369676e656420696e",
+      "limit": 2048,
+      "expected": "ok  2026-01-01 00:00:00 admin signed in",
+      "note": "line breaks become spaces, so an answer cannot forge a log line"
+    },
+    {
+      "hex": "6109620063",
+      "limit": 2048,
+      "expected": "a b c",
+      "note": "a tab and a NUL byte become spaces"
+    },
+    {
+      "hex": "68c3a96c6c6f20e29c9320f09f9880",
+      "limit": 2048,
+      "expected": "h\u00e9llo \u2713 \ud83d\ude00",
+      "note": "well-formed two, three and four byte characters are kept"
+    },
+    {
+      "hex": "61ff62",
+      "limit": 2048,
+      "expected": "a\ufffdb",
+      "note": "one byte that is not UTF-8 becomes one replacement character"
+    },
+    {
+      "hex": "61fffefd62",
+      "limit": 2048,
+      "expected": "a\ufffdb",
+      "note": "a run of bad bytes becomes one replacement character"
+    },
+    {
+      "hex": "61e282",
+      "limit": 2048,
+      "expected": "a\ufffd",
+      "note": "a character cut short at the end is a bad run"
+    },
+    {
+      "hex": "c0af",
+      "limit": 2048,
+      "expected": "\ufffd",
+      "note": "an overlong form is not well-formed"
+    },
+    {
+      "hex": "eda080",
+      "limit": 2048,
+      "expected": "\ufffd",
+      "note": "a surrogate is not well-formed"
+    },
+    {
+      "hex": "f4908080",
+      "limit": 2048,
+      "expected": "\ufffd",
+      "note": "a value above U+10FFFF is not well-formed"
+    },
+    {
+      "hex": "ff61ff62",
+      "limit": 2048,
+      "expected": "\ufffda\ufffdb",
+      "note": "two bad runs with good text between them stay two"
+    },
+    {
+      "hex": "616263e280ae646566",
+      "limit": 2048,
+      "expected": "abc def",
+      "note": "a right-to-left override becomes a space"
+    },
+    {
+      "hex": "61e281a662e281a963",
+      "limit": 2048,
+      "expected": "a b c",
+      "note": "direction isolates become spaces"
+    },
+    {
+      "hex": "6c696e65e280a874776fe280a97468726565",
+      "limit": 2048,
+      "expected": "line two three",
+      "note": "Unicode line and paragraph separators become spaces"
+    },
+    {
+      "hex": "61c28562",
+      "limit": 2048,
+      "expected": "a b",
+      "note": "a C1 control character becomes a space"
+    },
+    {
+      "hex": "617f62",
+      "limit": 2048,
+      "expected": "a b",
+      "note": "DEL becomes a space"
+    },
+    {
+      "hex": "c3a9c3a9c3a9c3a9c3a9",
+      "limit": 3,
+      "expected": "\u00e9\u00e9\u00e9",
+      "note": "the limit counts characters, not bytes"
+    },
+    {
+      "hex": "ffff616263",
+      "limit": 2,
+      "expected": "\ufffda",
+      "note": "a replacement character counts as one character"
+    },
+    {
+      "hex": "41414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141",
+      "limit": 16,
+      "expected": "AAAAAAAAAAAAAAAA",
+      "note": "a long answer is cut at the limit"
+    },
+    {
+      "hex": "616263",
+      "limit": 0,
+      "expected": "",
+      "note": "a limit of zero keeps nothing"
+    },
+    {
+      "hex": "",
+      "limit": 2048,
+      "expected": "",
+      "note": "an empty answer gives an empty excerpt"
+    },
+    {
+      "hex": "1f8b0800",
+      "limit": 2048,
+      "expected": " \ufffd  ",
+      "note": "the start of a compressed answer that was handed back unexpanded"
+    }
+  ],
+  "answers": [
+    {
+      "name": "small",
+      "send": {
+        "bytes": 20,
+        "declare_length": true
+      },
+      "max_bytes": 1024,
+      "max_seconds": 5,
+      "reason": "ok",
+      "note": "a small answer is read"
+    },
+    {
+      "name": "at_the_cap",
+      "send": {
+        "bytes": 1024,
+        "declare_length": true
+      },
+      "max_bytes": 1024,
+      "max_seconds": 5,
+      "reason": "ok",
+      "note": "an answer of exactly the cap is read"
+    },
+    {
+      "name": "one_over_declared",
+      "send": {
+        "bytes": 1025,
+        "declare_length": true
+      },
+      "max_bytes": 1024,
+      "max_seconds": 5,
+      "reason": "response_too_large",
+      "note": "one byte over, with the length declared"
+    },
+    {
+      "name": "over_streamed",
+      "send": {
+        "bytes": 300000,
+        "declare_length": false
+      },
+      "max_bytes": 1024,
+      "max_seconds": 5,
+      "reason": "response_too_large",
+      "note": "well over, sent in pieces with no declared length"
+    },
+    {
+      "name": "compressed_unasked",
+      "send": {
+        "bytes": 200000,
+        "declare_length": true,
+        "gzip": true
+      },
+      "max_bytes": 1024,
+      "max_seconds": 5,
+      "reason": "ok",
+      "expanded": false,
+      "note": "200,000 zero bytes sent gzipped although nobody asked: handed back unexpanded, and under the cap in that form"
+    },
+    {
+      "name": "slow_to_start",
+      "send": {
+        "bytes": 20,
+        "declare_length": true,
+        "wait_seconds": 4
+      },
+      "max_bytes": 1024,
+      "max_seconds": 1,
+      "reason": "response_too_slow",
+      "note": "nothing arrives before the deadline"
+    },
+    {
+      "name": "slow_drip",
+      "send": {
+        "bytes": 8,
+        "declare_length": false,
+        "seconds_between_bytes": 0.5
+      },
+      "max_bytes": 1024,
+      "max_seconds": 1,
+      "reason": "response_too_slow",
+      "note": "a byte every half second never trips a per-read timeout, and must trip the deadline"
     }
   ]
 }

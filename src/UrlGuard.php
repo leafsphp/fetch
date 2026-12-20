@@ -22,6 +22,8 @@ class UrlGuard
     public const OWN_HOST = 'own_host';
     public const UNRESOLVABLE = 'unresolvable';
     public const BLOCKED_ADDRESS = 'blocked_address';
+    public const RESPONSE_TOO_LARGE = 'response_too_large';
+    public const RESPONSE_TOO_SLOW = 'response_too_slow';
 
     /**
      * Addresses a guarded request may never reach
@@ -62,6 +64,14 @@ class UrlGuard
         // function that turns a host name into a list of addresses.
         // Leave empty to use DNS.
         'resolver' => null,
+
+        // the most bytes a guarded request will read from an answer.
+        // Reading stops there, so a huge answer cannot fill memory.
+        'maxBytes' => 1048576,
+
+        // the most seconds a guarded request may take from start to finish,
+        // used when the request sets no timeout of its own
+        'maxSeconds' => 30,
     ];
 
     /**
@@ -104,6 +114,79 @@ class UrlGuard
         }
 
         return $verdict;
+    }
+
+    /**
+     * The size cap and deadline a guarded request runs under
+     *
+     * @return array{maxBytes: int, maxSeconds: int}
+     */
+    public static function limits(array $options = []): array
+    {
+        $config = array_merge(static::$config, $options);
+
+        return [
+            'maxBytes' => max(0, (int) $config['maxBytes']),
+            'maxSeconds' => max(1, (int) $config['maxSeconds']),
+        ];
+    }
+
+    /**
+     * Record that the answer to an allowed request was cut off, and return
+     * the verdict to throw. $reason is RESPONSE_TOO_LARGE or RESPONSE_TOO_SLOW.
+     */
+    public static function refuseAnswer(array $verdict, string $reason, array $options = []): array
+    {
+        $verdict['allowed'] = false;
+        $verdict['reason'] = $reason;
+
+        static::report($verdict, array_merge(static::$config, $options));
+
+        return $verdict;
+    }
+
+    /**
+     * A short, single-line, plain-text sample of an answer that is safe to
+     * store and to print in a log. Use it instead of keeping the whole body
+     * of an answer from a url somebody else supplied.
+     *
+     * Bytes that are not UTF-8 become one replacement character per run.
+     * Line breaks, control characters and direction marks become spaces.
+     * Nothing is escaped: escape the excerpt wherever you show it.
+     *
+     * @param mixed $body The answer's body. Text is used as it is, and a body
+     * fetch already decoded from JSON is turned back into JSON first.
+     */
+    public static function excerpt($body, int $limit = 2048): string
+    {
+        if (!is_string($body) && $body !== null) {
+            $body = (string) json_encode($body, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+        }
+
+        if ($body === null || $body === '' || $limit <= 0) {
+            return '';
+        }
+
+        // no character is longer than 4 bytes, so the rest is never needed
+        $body = substr($body, 0, $limit * 4);
+
+        $char = '[\x00-\x7F]|[\xC2-\xDF][\x80-\xBF]|\xE0[\xA0-\xBF][\x80-\xBF]'
+            . '|[\xE1-\xEC\xEE\xEF][\x80-\xBF]{2}|\xED[\x80-\x9F][\x80-\xBF]'
+            . '|\xF0[\x90-\xBF][\x80-\xBF]{2}|[\xF1-\xF3][\x80-\xBF]{3}|\xF4[\x80-\x8F][\x80-\xBF]{2}';
+
+        // walk the bytes from the start: a run of well-formed characters is
+        // kept, and a run of anything else becomes one replacement character
+        $text = preg_replace_callback(
+            "/\\G(?:((?:$char)+)|(?:(?!$char)[\\x80-\\xFF])+)/",
+            fn ($match) => ($match[1] ?? '') !== '' ? $match[1] : "\xEF\xBF\xBD",
+            $body
+        );
+
+        $text = preg_replace('/[\x{0000}-\x{001F}\x{007F}-\x{009F}\x{2028}\x{2029}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u', ' ', (string) $text);
+
+        preg_match_all('/./us', (string) $text, $characters);
+
+        return implode('', array_slice($characters[0], 0, $limit));
     }
 
     /**
@@ -356,7 +439,9 @@ class UrlGuard
         if ($config['log']) {
             // the path and query are left out, because they can hold tokens
             error_log(sprintf(
-                'Leaf UrlGuard refused an outbound request: host=%s port=%s reason=%s',
+                in_array($verdict['reason'], [static::RESPONSE_TOO_LARGE, static::RESPONSE_TOO_SLOW], true)
+                    ? 'Leaf UrlGuard stopped reading an answer: host=%s port=%s reason=%s'
+                    : 'Leaf UrlGuard refused an outbound request: host=%s port=%s reason=%s',
                 $verdict['host'] ?? 'unknown',
                 $verdict['port'] ?? 'unknown',
                 $verdict['reason']

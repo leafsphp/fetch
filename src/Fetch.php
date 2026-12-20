@@ -76,7 +76,11 @@ class Fetch
         // comes from somebody else, like a webhook or a callback. A guarded
         // request refuses your app's own hosts, private and local addresses and
         // the cloud metadata address, and checks every redirect the same way.
-        // Pass true, or an array of UrlGuard options like ['ownHosts' => [...]].
+        // The answer is guarded too: reading stops at 1 MiB, the whole request
+        // has 30 seconds unless you set `timeout`, a compressed answer is not
+        // expanded and cookies are not kept.
+        // Pass true, or an array of UrlGuard options like ['ownHosts' => [...]]
+        // or ['maxBytes' => 65536, 'maxSeconds' => 10].
         'guard' => false,
 
         // `concurrency` is how many requests Fetch::all() runs at the same time.
@@ -245,6 +249,8 @@ class Fetch
                     $error = curl_error($handle) ?: curl_strerror($done['result']);
                 }
 
+                $states[$key]['errno'] = $done['result'];
+
                 $response = (string) curl_multi_getcontent($handle);
                 $info = curl_getinfo($handle);
 
@@ -298,6 +304,7 @@ class Fetch
         while (true) {
             $handle = static::hop($state);
             $response = curl_exec($handle);
+            $state['errno'] = curl_errno($handle);
 
             if (static::settle($state, curl_error($handle), curl_getinfo($handle))) {
                 break;
@@ -393,6 +400,9 @@ class Fetch
             'guardOptions' => is_array($guard) ? $guard : [],
             'redirectsLeft' => (int) $request['maxRedirects'],
             'firstHost' => null,
+            'verdict' => null,
+            'limits' => null,
+            'errno' => 0,
         ];
     }
 
@@ -425,6 +435,32 @@ class Fetch
             $state['curl'][CURLOPT_FOLLOWLOCATION] = false;
             $state['curl'][CURLOPT_PROTOCOLS] = CURLPROTO_HTTP | CURLPROTO_HTTPS;
             $state['curl'][CURLOPT_RESOLVE] = $verdict['pin'] === null ? [] : [$verdict['pin']];
+
+            // The answer comes from somebody else's server, so it is read under
+            // limits: a size cap, a deadline, no expanding and no cookies.
+            $limits = UrlGuard::limits($state['guardOptions']);
+            $state['verdict'] = $verdict;
+            $state['limits'] = $limits;
+
+            // a compressed answer is handed back as it arrived, or a few bytes
+            // on the wire could expand past the cap
+            unset(
+                $state['curl'][CURLOPT_ENCODING],
+                $state['curl'][CURLOPT_COOKIEJAR],
+                $state['curl'][CURLOPT_COOKIEFILE],
+                $state['curl'][CURLOPT_COOKIELIST]
+            );
+
+            // refuses a declared length over the cap before the body is read,
+            // and stops an undeclared one as soon as it passes the cap
+            $state['curl'][CURLOPT_NOPROGRESS] = false;
+            $state['curl'][CURLOPT_XFERINFOFUNCTION] = fn ($handle, $declared, $received) => max($declared, $received) > $limits['maxBytes'] ? 1 : 0;
+            unset($state['curl'][CURLOPT_PROGRESSFUNCTION]);
+
+            if (empty($state['curl'][CURLOPT_TIMEOUT]) && empty($state['curl'][CURLOPT_TIMEOUT_MS])) {
+                // one deadline for the whole exchange, so a slow drip cannot hold a worker
+                $state['curl'][CURLOPT_TIMEOUT] = $limits['maxSeconds'];
+            }
         }
 
         static::$handler = curl_init();
@@ -452,6 +488,19 @@ class Fetch
                 'status' => $info['http_code'] ?? 0,
                 'ms' => round(($info['total_time'] ?? 0) * 1000),
             ], false);
+        }
+
+        if ($state['guard'] && $state['verdict'] !== null) {
+            $tooLarge = $state['errno'] === CURLE_ABORTED_BY_CALLBACK
+                || (!$error && ($info['size_download'] ?? 0) > $state['limits']['maxBytes']);
+
+            if ($tooLarge) {
+                throw new ResponseBlockedException(UrlGuard::refuseAnswer($state['verdict'], UrlGuard::RESPONSE_TOO_LARGE, $state['guardOptions']));
+            }
+
+            if ($state['errno'] === CURLE_OPERATION_TIMEDOUT) {
+                throw new ResponseBlockedException(UrlGuard::refuseAnswer($state['verdict'], UrlGuard::RESPONSE_TOO_SLOW, $state['guardOptions']));
+            }
         }
 
         if ($error) {

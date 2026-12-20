@@ -38,6 +38,56 @@ if ($path === '/slow') {
     return;
 }
 
+if ($path === '/answer') {
+    // an answer shaped by the caller, for the guard's size and time limits
+    $bytes = (int) ($_GET['bytes'] ?? 0);
+    $body = str_repeat(!empty($_GET['gzip']) ? "\0" : 'a', $bytes);
+
+    while (ob_get_level()) {
+        ob_end_flush();
+    }
+
+    if (!empty($_GET['wait'])) {
+        usleep((int) ((float) $_GET['wait'] * 1000000));
+    }
+
+    header('Content-Type: text/plain');
+
+    if (!empty($_GET['gzip'])) {
+        $body = gzencode($body);
+        header('Content-Encoding: gzip');
+    }
+
+    if (!empty($_GET['declare'])) {
+        header('Content-Length: ' . strlen($body));
+    }
+
+    if (!empty($_GET['between'])) {
+        foreach (str_split($body) as $byte) {
+            echo $byte;
+            flush();
+            usleep((int) ((float) $_GET['between'] * 1000000));
+        }
+
+        return;
+    }
+
+    foreach (str_split($body, 8192) as $piece) {
+        echo $piece;
+        flush();
+    }
+
+    return;
+}
+
+if ($path === '/set-cookie') {
+    header('Set-Cookie: planted=yes; Path=/');
+    header('Content-Type: application/json');
+    echo json_encode(['cookie' => $_SERVER['HTTP_COOKIE'] ?? null]);
+
+    return;
+}
+
 if ($path === '/basic-auth') {
     header('Content-Type: application/json');
     echo json_encode([
